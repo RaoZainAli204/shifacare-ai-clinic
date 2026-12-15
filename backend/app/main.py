@@ -6,6 +6,7 @@ The AI chat endpoint is added on top of the same booking service.
 """
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import asynccontextmanager
 from datetime import date, datetime
@@ -14,12 +15,14 @@ from typing import Literal
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import booking
-from .clinic import DOCTORS, fmt_date_full, fmt_date_short, get_doctor
+from . import booking, chat_store
+from .ai.agent import run_turn
+from .clinic import DOCTORS, fmt_date_full, fmt_date_short, fmt_dt_full, get_doctor
 from .config import clinic_now, clinic_today, settings
-from .db import close_pool, ensure_db_ready
+from .db import close_pool, ensure_db_ready, get_conn
 from .deps import current_user, db, doctor_only, patient_only, reception_only
 from .models import CurrentUser
 from .security import create_token, verify_password
@@ -142,29 +145,41 @@ class ProposalIn(BaseModel):
     reason: str | None = None
 
 
-def _outcome(o: booking.Outcome) -> dict:
-    return {"ok": o.ok, "code": o.code, "message": o.message, "payload": o.payload, "changed": o.changed}
+def _outcome(o: booking.Outcome, conn: psycopg.Connection | None = None, user: CurrentUser | None = None,
+             user_text: str | None = None) -> dict:
+    """Serialise an Outcome. With conn/user, also record it in the chat so the assistant remembers it."""
+    out = {"ok": o.ok, "code": o.code, "message": o.message, "payload": o.payload, "changed": o.changed,
+           "chat_messages": []}
+    if conn is not None and user is not None:
+        if user_text:
+            out["chat_messages"].append(chat_store.add_message(conn, user.id, "user", user_text))
+        out["chat_messages"].append(chat_store.add_message(conn, user.id, "assistant", o.message, o.payload))
+    return out
 
 
 @app.post("/api/proposals")
 def create_proposal(body: ProposalIn, user: CurrentUser = Depends(patient_only),
                     conn: psycopg.Connection = Depends(db)):
     """Propose a change from structured data (e.g. tapping a suggested slot). Nothing is saved
-    to appointments until /confirm."""
+    to appointments until /confirm. No AI call needed."""
+    start = body.start.replace(tzinfo=None) if body.start else None
     if body.action == "BOOK":
         doctor = get_doctor(body.doctor_id) if body.doctor_id else None
-        if not doctor or not body.start:
+        if not doctor or not start:
             raise HTTPException(400, "doctor_id and start are required to book.")
-        return _outcome(booking.propose_booking(conn, user, doctor, body.start.replace(tzinfo=None), body.reason))
+        return _outcome(booking.propose_booking(conn, user, doctor, start, body.reason), conn, user,
+                        f"I'd like {fmt_dt_full(start)} with {doctor.name}.")
 
     appt, problem = booking.pick_patient_appointment(conn, user, body.appointment_id)
     if not appt or (body.appointment_id and appt["id"] != body.appointment_id):
         raise HTTPException(404, problem or "Appointment not found.")
     if body.action == "CANCEL":
-        return _outcome(booking.propose_cancellation(conn, user, appt))
-    if not body.start:
+        return _outcome(booking.propose_cancellation(conn, user, appt), conn, user,
+                        f"Please cancel my appointment on {appt['label']}.")
+    if not start:
         raise HTTPException(400, "start is required to reschedule.")
-    return _outcome(booking.propose_reschedule(conn, user, appt, body.start.replace(tzinfo=None)))
+    return _outcome(booking.propose_reschedule(conn, user, appt, start), conn, user,
+                    f"Please move my appointment to {fmt_dt_full(start)}.")
 
 
 @app.get("/api/proposals/pending")
@@ -174,12 +189,48 @@ def pending_proposal(user: CurrentUser = Depends(patient_only), conn: psycopg.Co
 
 @app.post("/api/proposals/{proposal_id}/confirm")
 def confirm(proposal_id: int, user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
-    return _outcome(booking.confirm_proposal(conn, user, proposal_id))
+    return _outcome(booking.confirm_proposal(conn, user, proposal_id), conn, user, "Confirm")
 
 
 @app.post("/api/proposals/{proposal_id}/discard")
 def discard(proposal_id: int, user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
-    return _outcome(booking.discard_proposal(conn, user, proposal_id))
+    return _outcome(booking.discard_proposal(conn, user, proposal_id), conn, user, "Cancel")
+
+
+# ------------------------------------------------------------------- chat
+
+class ChatIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=1000)
+
+
+@app.post("/api/chat")
+def chat(body: ChatIn, user: CurrentUser = Depends(patient_only)):
+    """Streams NDJSON events: status lines while working, then the assistant message."""
+    def events():
+        try:
+            with get_conn() as conn:  # own connection: it must live as long as the stream
+                for event in run_turn(conn, user, body.message):
+                    yield json.dumps(event, default=str) + "\n"
+        except Exception:
+            log.exception("chat turn failed")
+            yield json.dumps({"type": "error", "text": "Something went wrong on our side. Nothing was changed. "
+                                                       "Please try again."}) + "\n"
+            yield json.dumps({"type": "done"}) + "\n"
+
+    return StreamingResponse(events(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/chat/history")
+def chat_history(user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
+    return {"messages": chat_store.history(conn, user.id),
+            "pending_proposal": booking.get_pending_proposal(conn, user.id)}
+
+
+@app.delete("/api/chat/history")
+def chat_clear(user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
+    chat_store.clear(conn, user.id)
+    return {"ok": True}
 
 
 # -------------------------------------------------------------- reception

@@ -6,7 +6,7 @@
 |---|---|
 | Backend | **Python 3.12 + FastAPI** (REST API, JSON) |
 | Database | **Supabase Postgres**, accessed directly with `psycopg 3` (real transactions + unique index) |
-| AI | Any OpenAI-compatible API (OpenRouter / Gemini / Groq) with tool calling, plus a fallback provider |
+| AI | **Groq free tier**: `openai/gpt-oss-120b`, falling back to `openai/gpt-oss-20b` (separate quota). Any OpenAI-compatible API works via env vars |
 | Hosting | **Vercel**: frontend + FastAPI as a Python serverless function under `/api/*` |
 | Auth | Email + password (PBKDF2 hash in DB) → JWT bearer token, stored by the frontend |
 
@@ -48,7 +48,12 @@ Nothing touches the `appointments` table until the patient confirms.
 | `security.py` | Password hashing, JWT |
 | `deps.py` | DB connection + logged-in user + role guards (patient / reception / doctor) |
 | `main.py` | HTTP routes |
-| `ai/` *(next phase)* | Chat endpoint: LLM + tools that call `booking.py`, progress messages, chat memory |
+| `ai/llm.py` | OpenAI-compatible client, model/provider fallback, no retries on 429 (switch model instead) |
+| `ai/guards.py` | Before the AI: emergency → 1122, privacy probes, plain yes/no on a pending change |
+| `ai/prompts.py` | System prompt rebuilt every turn: 14-day calendar, doctors, patient's own appointments, pending change |
+| `ai/tools.py` | 8 tools wrapping `booking.py`; they yield progress lines; propose/confirm results end the turn |
+| `ai/agent.py` | Per-message loop (max 4 model calls) streaming NDJSON events |
+| `chat_store.py` | Chat memory in Postgres (survives refresh, any device) |
 
 ## Database
 
@@ -85,11 +90,24 @@ Tables are created and seeded automatically on the first request. `start_at` is 
 | `POST /api/admin/appointments/{id}/cancel` | reception | Cancel from the desk |
 | `POST /api/admin/reset` | reception | **Reset demo data** |
 | `GET /api/doctor/appointments` | doctor | Own schedule (bonus screen) |
-| `POST /api/chat` *(next)* | patient | Streams progress lines ("Checking Dr. Nadia's availability on Friday 18 December…") then the reply/card |
-| `GET /api/chat/history` *(next)* | patient | Conversation memory |
+| `POST /api/chat` | patient | Streams progress lines ("Checking Dr. Nadia's availability on Friday 18 December…") then the reply/card |
+| `GET /api/chat/history` | patient | Conversation memory |
 
 All patient routes take the patient from the JWT, never from a request body or AI output,
 so one patient can never read or change another patient's data.
+
+## AI agent
+
+```
+message ─► guards (no AI): emergency → 1122 · "yes"/"no" with a pending change → confirm/discard · privacy probe → refuse
+        ─► LLM + tools loop: list_doctors, get_my_appointments, check_availability,
+           propose_booking / propose_reschedule / propose_cancellation  (→ confirmation card, ends turn)
+           confirm_pending_change / discard_pending_change  (only for a card shown in an EARLIER message)
+        ─► NDJSON stream: {"type":"status"} … {"type":"message"} {"type":"appointments_changed"} {"type":"done"}
+```
+
+The AI never sees or writes SQL, never receives a patient id, and cannot approve its own proposal.
+Typical cost: 1 model call per message; yes/no, emergency and privacy replies cost 0.
 
 ## Response shapes the frontend renders
 

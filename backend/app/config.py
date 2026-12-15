@@ -32,10 +32,11 @@ class Settings:
     clinic_timezone: str = _env("CLINIC_TIMEZONE", "Asia/Karachi")
     booking_horizon_days: int = int(_env("BOOKING_HORIZON_DAYS", "60"))
 
-    # AI provider (any OpenAI-compatible API: OpenRouter, Gemini, Groq ...)
-    ai_api_key: str = _env("AI_API_KEY")
-    ai_base_url: str = _env("AI_BASE_URL", "https://openrouter.ai/api/v1")
-    ai_model: str = _env("AI_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+    # AI provider (any OpenAI-compatible API). Default: Groq free tier.
+    # AI_MODEL may list several models (comma separated), tried in order.
+    ai_api_key: str = _env("AI_API_KEY") or _env("GROQ_API_KEY")
+    ai_base_url: str = _env("AI_BASE_URL", "https://api.groq.com/openai/v1")
+    ai_model: str = _env("AI_MODEL", "openai/gpt-oss-120b,openai/gpt-oss-20b")
     # Optional second provider, used when the first one fails / is rate limited
     ai_fallback_api_key: str = _env("AI_FALLBACK_API_KEY")
     ai_fallback_base_url: str = _env("AI_FALLBACK_BASE_URL")
