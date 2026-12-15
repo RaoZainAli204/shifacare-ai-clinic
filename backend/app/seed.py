@@ -99,5 +99,5 @@ def reset_demo_data(conn: psycopg.Connection) -> None:
         conn.execute(
             "TRUNCATE chat_messages, proposals, change_log, appointments RESTART IDENTITY CASCADE"
         )
-        ensure_reference_data(conn, force_passwords=True)
+        ensure_reference_data(conn)
         _insert_seed_appointments(conn)

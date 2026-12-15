@@ -76,6 +76,15 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 CREATE INDEX IF NOT EXISTS ix_chat_messages_user ON chat_messages (user_id, id);
 
+-- Logged-out tokens (per device). Rows are deleted once the token would have expired anyway.
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti         TEXT PRIMARY KEY,
+    user_id     INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    expires_at  TIMESTAMPTZ NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower ON users (lower(email));
+
 -- Supabase exposes the public schema through its REST API. Turning on RLS with no
 -- policies blocks that path entirely; this backend connects as the table owner.
 ALTER TABLE doctors       ENABLE ROW LEVEL SECURITY;
@@ -84,3 +93,4 @@ ALTER TABLE appointments  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE change_log    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE proposals     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE revoked_tokens ENABLE ROW LEVEL SECURITY;

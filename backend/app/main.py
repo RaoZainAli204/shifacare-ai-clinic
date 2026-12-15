@@ -13,19 +13,22 @@ from datetime import date, datetime
 from typing import Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 from . import booking, chat_store
 from .ai.agent import run_turn
+from .ai.llm import candidates
 from .clinic import DOCTORS, fmt_date_full, fmt_date_short, fmt_dt_full, get_doctor
 from .config import clinic_now, clinic_today, settings
 from .db import close_pool, ensure_db_ready, get_conn
 from .deps import current_user, db, doctor_only, patient_only, reception_only
 from .models import CurrentUser
-from .security import create_token, verify_password
+from .auth import router as auth_router
 from .seed import reset_demo_data
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -50,6 +53,48 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
+
+if settings.jwt_secret == "dev-only-secret-change-me":
+    log.critical("JWT_SECRET is not set: using an insecure development secret!")
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+# One error shape for the frontend: {"detail": "<message to show>", "fields": {field: message}}
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException):
+    detail, fields = exc.detail, None
+    if isinstance(detail, dict):
+        detail, fields = detail.get("message", "Request failed."), detail.get("fields")
+    body = {"detail": detail} | ({"fields": fields} if fields else {})
+    return JSONResponse(body, status_code=exc.status_code, headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    fields = {}
+    for err in exc.errors():
+        loc = [str(x) for x in err.get("loc", []) if x not in ("body", "query", "path")]
+        fields[".".join(loc) or "request"] = err.get("msg", "Invalid value")
+    return JSONResponse({"detail": "Please check the highlighted fields.", "fields": fields}, status_code=422)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse({"detail": "Something went wrong on our side. Please try again."}, status_code=500)
 
 
 # ------------------------------------------------------------------ public
@@ -57,7 +102,7 @@ app.add_middleware(
 @app.get("/api/health")
 def health(conn: psycopg.Connection = Depends(db)):
     conn.execute("SELECT 1")
-    return {"ok": True, "ai_configured": bool(settings.ai_api_key)}
+    return {"ok": True, "ai_configured": bool(candidates()), "ai_keys": len({c.api_key for c in candidates()})}
 
 
 @app.get("/api/config")
@@ -74,28 +119,6 @@ def clinic_config():
         "slot_minutes": 30,
         "doctors": [d.to_dict() for d in DOCTORS],
     }
-
-
-class LoginIn(BaseModel):
-    email: str
-    password: str
-
-
-@app.post("/api/auth/login")
-def login(body: LoginIn, conn: psycopg.Connection = Depends(db)):
-    email = body.email.strip().lower()
-    row = conn.execute(
-        "SELECT id, email, full_name, role, doctor_id, password_hash FROM users WHERE email = %s", (email,)
-    ).fetchone()
-    if not row or not verify_password(body.password, row["password_hash"]):
-        raise HTTPException(401, "Incorrect email or password.")
-    user = CurrentUser(**{k: row[k] for k in ("id", "email", "full_name", "role", "doctor_id")})
-    return {"token": create_token(user.id, user.role), "user": user.to_dict()}
-
-
-@app.get("/api/auth/me")
-def me(user: CurrentUser = Depends(current_user)):
-    return {"user": user.to_dict()}
 
 
 # ----------------------------------------------------------------- shared

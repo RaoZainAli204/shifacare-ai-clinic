@@ -76,8 +76,10 @@ Tables are created and seeded automatically on the first request. `start_at` is 
 |---|---|---|
 | `GET /api/health` | any | DB check |
 | `GET /api/config` | any | Clinic date label ("Clinic date: Tue 15 Dec 2026"), doctors + hours |
-| `POST /api/auth/login` | any | `{email, password}` → `{token, user}` |
+| `POST /api/auth/signup` | any | `{full_name, email, password, confirm_password?}` → 201 `{token, expires_at, user}` (always a patient) |
+| `POST /api/auth/login` | any | `{email, password}` → `{token, expires_at, user}` |
 | `GET /api/auth/me` | logged in | Current user |
+| `POST /api/auth/logout` | logged in | Revokes this token (other devices stay logged in) |
 | `GET /api/schedule?date=` | logged in | Slot grid per doctor (patient names only for reception) |
 | `GET /api/doctors/{id}/availability?date=` | logged in | Free/booked slots for one doctor/day |
 | `GET /api/appointments/mine` | patient | My appointments + change history |
@@ -129,6 +131,18 @@ Every turn is logged (`turn user=… path=… tools=[…] secs=…`), every AI c
 
 No RAG: the knowledge is three doctors and a few rules, and it changes with every booking, so it is
 read live from the database through tools rather than retrieved from documents.
+
+## Auth security
+
+- Sign-up always creates a patient; `role`/`doctor_id` in the body are ignored; `@shifacare.example` is reserved.
+- Validation: email format; name letters only and not a doctor/staff/clinic word; password 8-128 chars with a letter
+  and a digit, not common, not containing the name or email; optional `confirm_password` must match.
+- PBKDF2-SHA256, 310k iterations, random salt; older hashes upgraded on login.
+- Login: one generic error, same timing for unknown emails; failures throttled per IP+email (8/15 min),
+  per IP (40) and per email (30) → 429 with `Retry-After`. Sign-ups: 10 per IP per hour.
+- JWT HS256 with `exp`, `iss`, `jti`; role must still match the database; logout revokes the `jti`.
+- Security headers (nosniff, frame DENY, HSTS, no-store on API), parameterised SQL everywhere,
+  RLS on all tables. Errors always look like `{"detail": "...", "fields": {...}}`.
 
 ## Response shapes the frontend renders
 

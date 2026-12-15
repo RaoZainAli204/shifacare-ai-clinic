@@ -186,7 +186,13 @@ def run_turn(conn: psycopg.Connection, user: CurrentUser, text: str) -> Iterator
 
 def _other_patient_names(conn: psycopg.Connection, user_id: int) -> list[str]:
     """First and full names of every OTHER patient, for the output privacy filter."""
-    rows = conn.execute("SELECT full_name FROM users WHERE role = 'patient' AND id <> %s", (user_id,)).fetchall()
+    # Only patients who have appointments can be leaked; this also stops a sign-up name from
+    # accidentally blocking normal replies for everyone.
+    rows = conn.execute(
+        """SELECT DISTINCT u.full_name FROM users u JOIN appointments a ON a.patient_id = u.id
+           WHERE u.role = 'patient' AND u.id <> %s""",
+        (user_id,),
+    ).fetchall()
     names: list[str] = []
     for r in rows:
         names.append(r["full_name"])
