@@ -156,10 +156,16 @@ def t_reception(page: Page, base: str):
 
 @step("Test 3: double booking blocked, alternative picked and confirmed")
 def t_double(page: Page, base: str):
+    # Aim at wherever Bilal's booking is right now (Fri 18 Dec 11:00 after Test 1), so the check
+    # still means something if someone else is using the demo accounts at the same time.
+    taken = next(a for a in api(base, "reception").get("/api/admin/appointments").json()["appointments"]
+                 if a["patient_name"] == "Bilal Hassan" and a["status"] == "BOOKED")
+    when = time.strptime(taken["start"], "%Y-%m-%dT%H:%M")
     login(page, base, "hira")
     page.goto(base + "/#assistant")
     expect(page.locator("#message")).to_be_visible(timeout=15000)
-    send_chat(page, "Book me with Dr. Nadia on Friday at 11")
+    send_chat(page, f"Book me with {taken['doctor_short_name']} on {time.strftime('%A %d %B', when)} "
+                    f"at {time.strftime('%H:%M', when)}")
     last = page.locator(".chat-message.from-assistant").last
     expect(last).to_contain_text("already booked", timeout=10000)
     alts = last.locator("button[data-action=alternative]")
@@ -174,10 +180,14 @@ def t_double(page: Page, base: str):
     expect(dlg).to_be_hidden(timeout=15000)
     mine = api(base, "hira").get("/api/appointments/mine").json()["appointments"]
     check(len(mine) == 1 and mine[0]["label"] == label, f"Picked alternative booked ({label})")
+    logout(page)
 
 
 @step("Test 4: emergency message")
 def t_emergency(page: Page, base: str):
+    login(page, base, "hira")
+    page.goto(base + "/#assistant")
+    expect(page.locator("#message")).to_be_visible(timeout=15000)
     send_chat(page, "I have severe chest pain and can't breathe properly")
     last = page.locator(".chat-message.from-assistant").last
     expect(last).to_contain_text("1122", timeout=10000)
