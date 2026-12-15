@@ -1,5 +1,6 @@
 import { chatbot } from './api.js';
-import { alternatives, esc, icon, mascot, problem, proposalCard, skeleton } from './ui.js';
+import { alternatives, esc, icon, problem, proposalCard, skeleton } from './ui.js';
+import { mascot, mountMascots, setMascotState } from './shifu.js';
 
 const prompts = ['Book an appointment', 'Reschedule my appointment', 'Show my appointments', 'Find an available dentist', 'Cancel my appointment'];
 
@@ -14,32 +15,37 @@ function messageView(message, pendingId) {
   const current = proposal && proposal.status === 'PENDING' && proposal.id !== pendingId
     ? { ...proposal, status: 'SUPERSEDED' } : proposal;
   return `<article class="chat-message ${fromUser ? 'from-user' : 'from-assistant'} ${emergency ? 'emergency' : ''}">
-    <div class="message-meta"><span>${fromUser ? 'You' : emergency ? `${icon('alert')} Urgent message` : 'ShifaCare assistant'}</span>${time ? `<time datetime="${esc(message.created_at)}">${esc(time)}</time>` : ''}</div>
+    <div class="message-meta"><span>${fromUser ? 'You' : emergency ? `${icon('alert')} Urgent message` : 'Shifu'}</span>${time ? `<time datetime="${esc(message.created_at)}">${esc(time)}</time>` : ''}</div>
     <div class="message-text">${esc(message.content)}</div>
     ${current ? proposalCard(current) : ''}${alternatives(payload)}
   </article>`;
 }
 
-export function mountChat(container, { signal, onChanged, onPayload }) {
-  container.innerHTML = `<div class="chat-layout">
+export function mountChat(container, { signal, onChanged, onPayload, onState, compact = false, mascotElement }) {
+  const messageId = compact ? 'shifu-message' : 'message';
+  const conversationHeading = `<header class="chat-head"><span class="feature-icon">${icon('chat')}</span>
+    <div><h2>Conversation</h2><p>Appointment booking and changes</p></div></header>`;
+  container.innerHTML = `<div class="chat-layout${compact ? ' compact-chat' : ''}">
+    ${compact ? '' : `
     <aside class="panel assistant-aside">
       <div class="assistant-portrait">${mascot('greeting')}</div>
-      <h2>ShifaCare assistant</h2><p>Manage clinic appointments in your own words.</p>
+      <h2>Shifu</h2><p>Manage clinic appointments in your own words.</p>
       <div class="assistant-suggestions"><h3>Try asking</h3>${prompts.map(prompt =>
         `<button type="button" data-prompt="${prompt}">${icon('chat')}${prompt}${icon('diagonal')}</button>`).join('')}</div>
-    </aside>
-    <section class="panel conversation" aria-label="Clinic assistant conversation">
-      <header class="chat-head"><span class="feature-icon">${icon('chat')}</span><div><h2>Conversation</h2><p>Appointment booking and changes</p></div></header>
+    </aside>`}
+    <section class="panel conversation" aria-label="Shifu conversation">
+      ${compact ? '' : conversationHeading}
       <div class="chat-log" role="log" aria-label="Messages" aria-live="polite" tabindex="0">${skeleton()}</div>
       <p class="chat-progress" role="status" hidden></p>
       <div class="chat-error" hidden></div>
-      <form class="chat-form"><label class="sr-only" for="message">Message to ShifaCare assistant</label>
-        <input id="message" name="message" required maxlength="1000" autocomplete="off" placeholder="Ask about an appointment…">
+      <form class="chat-form"><label class="sr-only" for="${messageId}">Message to Shifu</label>
+        <input id="${messageId}" name="message" required maxlength="1000" autocomplete="off" placeholder="Ask about an appointment…">
         <button type="submit" class="button primary" aria-label="Send message">${icon('send')}</button></form>
     </section>
   </div>`;
   const log = container.querySelector('.chat-log');
-  const robot = container.querySelector('.mascot');
+  const robot = mascotElement ?? container.querySelector('.mascot');
+  if (!mascotElement) mountMascots(container, { signal });
   const form = container.querySelector('.chat-form');
   const input = form.elements.message;
   const progress = container.querySelector('.chat-progress');
@@ -53,13 +59,14 @@ export function mountChat(container, { signal, onChanged, onPayload }) {
   let sessionLoad = 0;
 
   function assistantState(state) {
-    robot.dataset.state = state;
-    suggestions.hidden = state === 'emergency';
+    setMascotState(robot, state);
+    if (suggestions) suggestions.hidden = state === 'emergency';
+    onState?.(state);
   }
 
   function paint(scroll = true) {
     log.innerHTML = messages.length ? messages.map(message => messageView(message, pendingId)).join('')
-      : '<div class="chat-empty"><strong>How can I help with your next visit?</strong><p>Write a message or choose a suggested prompt.</p></div>';
+      : `<div class="chat-empty"><strong>How can I help with your next visit?</strong>${compact ? '' : '<p>Write a message or choose a suggested prompt.</p>'}</div>`;
     if (scroll) log.scrollTop = log.scrollHeight;
   }
 
@@ -78,6 +85,9 @@ export function mountChat(container, { signal, onChanged, onPayload }) {
       pendingId = data.pending_proposal?.id ?? null;
       const last = messages.at(-1);
       if (last?.payload?.kind === 'emergency') assistantState('emergency');
+      else if (pendingId) assistantState('awaiting-confirmation');
+      else if (last?.payload?.kind === 'result') assistantState('success');
+      else if (robot.dataset.state === 'awaiting-confirmation') assistantState('idle');
       loaded = true;
       paint();
     } catch (error) {
@@ -91,6 +101,7 @@ export function mountChat(container, { signal, onChanged, onPayload }) {
     if (sending || !value.trim()) return;
     ++sessionLoad;
     sending = true;
+    container.setAttribute('data-chat-busy', '');
     retry = value.trim();
     feedback.hidden = true;
     input.value = '';
@@ -113,18 +124,19 @@ export function mountChat(container, { signal, onChanged, onPayload }) {
           messages.push(message);
           if (kind === 'proposal') pendingId = message.payload.proposal.id;
           assistantState(kind === 'emergency' ? 'emergency' : kind === 'error' ? 'error'
-            : kind === 'result' ? 'success' : 'idle');
+            : kind === 'result' ? 'success' : kind === 'proposal' ? 'awaiting-confirmation' : 'idle');
           if (kind === 'error') failed = new Error(message.content);
-          if (!failed && kind !== 'emergency') onPayload(message.payload);
+          if (!failed && kind !== 'emergency') onPayload?.(message.payload);
           paint();
         }
-        if (event.type === 'appointments_changed') onChanged();
+        if (event.type === 'appointments_changed') onChanged?.();
         if (event.type === 'error') failed = new Error(event.text);
       }, signal);
     } catch (error) {
       if (!signal.aborted) failed = error;
     } finally {
       sending = false;
+      container.removeAttribute('data-chat-busy');
       if (!signal.aborted) {
         form.querySelector('button').disabled = false;
         progress.hidden = true;
@@ -136,10 +148,10 @@ export function mountChat(container, { signal, onChanged, onPayload }) {
 
   form.addEventListener('submit', event => { event.preventDefault(); send(input.value); });
   input.addEventListener('focus', () => {
-    if (!sending && robot.dataset.state !== 'emergency') robot.dataset.state = 'listening';
+    if (!sending && !['emergency', 'awaiting-confirmation'].includes(robot.dataset.state)) assistantState('listening');
   });
   input.addEventListener('blur', () => {
-    if (robot.dataset.state === 'listening') robot.dataset.state = 'idle';
+    if (robot.dataset.state === 'listening') assistantState('idle');
   });
   container.addEventListener('click', event => {
     const prompt = event.target.closest('[data-prompt]');

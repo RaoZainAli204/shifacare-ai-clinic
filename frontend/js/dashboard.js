@@ -1,7 +1,8 @@
 import { appointments, availability, reception } from './api.js';
 import { mountChat } from './chat.js';
+import { mascot, mountMascots } from './shifu.js';
 import {
-  alternatives, brand, dialog, empty, esc, formatDate, icon, mascot, notify,
+  alternatives, brand, dialog, empty, esc, formatDate, icon, notify,
   openDialog, problem, proposalCard, skeleton, statusChip, toTime,
 } from './ui.js';
 
@@ -132,6 +133,7 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
   }
 
   function refreshPatient() {
+    app.dispatchEvent(new Event('clinic-patient-refresh'));
     if (route === 'assistant') return chat?.refresh();
     return load();
   }
@@ -152,13 +154,14 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
       <section class="panel next-card"><div><span class="feature-icon">${icon('calendar')}</span><h2>Next appointment</h2>
         ${next ? `<p class="next-name">${esc(next.doctor_name)}</p><p>${esc(next.speciality)} · ${esc(next.label)}</p>` : '<p>No upcoming visits. Choose a doctor and time when you’re ready.</p>'}</div>
         ${next ? statusChip(next.status) : '<button type="button" class="button small secondary" data-action="book">Find a time</button>'}</section>
-      <section class="panel assistant-banner"><div><h2>AI booking assistant</h2><p>Ask to book, move or cancel a visit.</p>
-        <a class="button small secondary" href="#assistant">Open assistant ${icon('arrow')}</a></div>${mascot('greeting')}</section>
+      <section class="panel assistant-banner"><div><h2>Meet Shifu</h2><p>Ask to book, move or cancel a visit.</p>
+        <button type="button" class="button small secondary" data-open-shifu aria-haspopup="dialog" aria-controls="shifu-popup">Start a chat ${icon('arrow')}</button></div>${mascot('greeting')}</section>
       </div><div class="stats two">${stat('Upcoming visits', upcoming, 'calendar')}${stat('Visits on record', rows.length, 'history')}</div>` : '';
     view.innerHTML = `${summary}${proposal ? panel('Pending request', proposalCard(proposal)) : ''}
       ${panel(route === 'overview' ? 'My appointments' : 'All appointments', '<div data-table></div>',
       route === 'overview' ? '<a class="quiet-link" href="#appointments">View all</a>' : '')}`;
     paintTable();
+    mountMascots(view, { signal: read });
   }
 
   function paintTable() {
@@ -345,7 +348,7 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
   }
 
   async function submitProposal(body, button) {
-    if (busy || resolving || chat?.busy()) return;
+    if (busy || resolving || chat?.busy() || button.closest('[data-chat-busy]')) return;
     busy = true;
     button.disabled = true;
     try {
@@ -363,7 +366,7 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
   }
 
   async function resolveProposal(button) {
-    if (resolving || busy || chat?.busy()) return;
+    if (resolving || busy || chat?.busy() || button.closest('[data-chat-busy]')) return;
     resolving = true;
     const group = button.closest('.proposal');
     group.querySelectorAll('button').forEach(control => { control.disabled = true; });
@@ -435,6 +438,9 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
   }
 
   app.addEventListener('click', handleClick, { signal });
+  if (role === 'patient' && ['overview', 'appointments'].includes(route)) {
+    app.addEventListener('clinic-popup-updated', () => load(), { signal });
+  }
   dialog.addEventListener('click', handleClick, { signal });
   if (route === 'assistant') {
     chat = mountChat(view, {

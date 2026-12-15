@@ -56,7 +56,7 @@ function query(path, values) {
 
 export const clinic = {
   config: () => request('/config', { auth: false }),
-  login: body => request('/auth/login', { body, auth: false }),
+  login: (body, signal) => request('/auth/login', { body, signal, auth: false }),
   me: () => request('/auth/me'),
 };
 

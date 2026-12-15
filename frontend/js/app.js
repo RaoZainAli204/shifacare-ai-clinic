@@ -1,6 +1,8 @@
 import { clinic, hasSession, setSession } from './api.js';
-import { brand, dialog, esc, icon, mascot, notify } from './ui.js';
+import { brand, dialog, esc, icon, notify } from './ui.js';
 import { mountDashboard, routesFor } from './dashboard.js';
+import { mascot, mountMascots, loadShifuMotion } from './shifu.js';
+import { mountShifuPopup } from './popup.js';
 
 const app = document.querySelector('#app');
 const demoGroups = {
@@ -8,6 +10,12 @@ const demoGroups = {
   Reception: ['reception'],
   Doctors: ['nadia', 'kashif', 'amna'],
 };
+const featuredDemos = [
+  ['bilal', 'Patient demo', 'Appointments and Shifu chat', 'user'],
+  ['nadia', 'Doctor demo', 'My schedule and availability', 'medical'],
+  ['reception', 'Reception demo', 'Clinic schedule and changes', 'calendar'],
+];
+const demoPassword = 'Demo123!';
 let user = null;
 let config = null;
 let cleanup = null;
@@ -15,6 +23,9 @@ let loginNotice = '';
 let configRequest;
 let currentRender = 0;
 let restoring = hasSession();
+let viewInteractions;
+let reopenChat = false;
+let signInRequest;
 
 function getConfig() {
   if (config) return Promise.resolve(config);
@@ -24,10 +35,56 @@ function getConfig() {
 }
 
 function setView(content, theme = 'public') {
+  viewInteractions?.abort();
+  viewInteractions = new AbortController();
   document.body.dataset.theme = theme;
   app.innerHTML = content;
   app.setAttribute('aria-busy', 'false');
   document.title = theme === 'dashboard' ? 'ShifaCare Portal' : 'ShifaCare Family Clinic';
+}
+
+function enhanceView({ chatIsOpen = false } = {}) {
+  const { signal } = viewInteractions;
+  const popup = chatIsOpen ? null : mountShifuPopup(app, { user, signal, startDemo });
+  mountMascots(app, { signal });
+  if (popup && reopenChat && user?.role === 'patient') {
+    reopenChat = false;
+    popup.open();
+  }
+  const text = app.querySelectorAll('[data-text-reveal]');
+  if (text.length && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    loadShifuMotion().then(gsap => {
+      if (!gsap || signal.aborted) return;
+      const animation = gsap.fromTo(text, { y: 8 }, {
+        y: 0, duration: .48, stagger: .06, ease: 'power2.out', clearProps: 'transform',
+      });
+      signal.addEventListener('abort', () => animation.kill(), { once: true });
+    }).catch(() => {});
+  }
+}
+
+function acceptLogin(result) {
+  if (!routesFor(result.user.role)) throw new Error('This account has no supported portal role.');
+  setSession(result.token);
+  user = result.user;
+  go('overview');
+}
+
+async function authenticate(credentials, signal) {
+  if (signInRequest && !signInRequest.aborted) throw new Error('A sign-in is already in progress.');
+  signInRequest = signal;
+  try {
+    return await clinic.login(credentials, signal);
+  } finally {
+    if (signInRequest === signal) signInRequest = null;
+  }
+}
+
+async function startDemo(account, { reopenChat: openChat = false, signal = viewInteractions.signal } = {}) {
+  const result = await authenticate({ email: `${account}@shifacare.example`, password: demoPassword }, signal);
+  if (signal.aborted) return;
+  reopenChat = openChat;
+  acceptLogin(result);
 }
 
 function go(route) {
@@ -54,23 +111,21 @@ function home(route) {
       <section class="public-hero">
         <div class="hero-copy reveal">
           <p class="eyebrow clinic-eyebrow"><span></span> Family clinic · Islamabad</p>
-          <h1>A simpler way<br>to see <em>your doctor.</em></h1>
-          <p class="hero-intro">Book, reschedule or cancel a clinic visit online. Tell our assistant what works for you and review the appointment before you confirm.</p>
+          <h1 data-text-reveal>A simpler way<br>to see <em>your doctor.</em></h1>
+          <p class="hero-intro" data-text-reveal>Book, reschedule or cancel a clinic visit online. Tell Shifu what works for you and review the appointment before you confirm.</p>
           <div class="actions"><a class="button dark" href="${access}">Book an appointment ${icon('arrow')}</a>
-            <a class="quiet-link" href="#how-it-works">How it works ${icon('down')}</a></div>
+            <a class="quiet-link" href="${user ? '#overview' : '#login'}">${user ? 'Open my portal' : 'Explore demos'} ${icon('diagonal')}</a></div>
         </div>
-        <div class="hero-art reveal">
-          <div class="art-corner"><img src="./assets/mark.svg" alt="" width="25" height="25"> Booking assistant</div>
-          <div class="orbit orbit-outer"></div><div class="orbit orbit-inner"></div>
-          <div class="orbit-center"></div>
-          <span class="orbit-cross cross-left" aria-hidden="true">+</span><span class="orbit-cross cross-right" aria-hidden="true">+</span>
+        <button type="button" class="hero-art reveal" data-shifu-track data-open-shifu aria-label="Start a chat with Shifu">
+          <span class="art-corner">Meet <strong>Shifu</strong></span>
+          <span class="art-stage" aria-hidden="true"></span>
           ${mascot('greeting', 'hero-bot')}
-          <div class="art-caption"><span class="feature-icon">${icon('chat')}</span><div><strong>“Can I move my visit to Friday?”</strong><small>Example booking request</small></div></div>
-        </div>
+          <span class="art-caption"><span><strong>Start a chat</strong><small>ShifaCare appointment assistant</small></span><span class="feature-icon">${icon('diagonal')}</span></span>
+        </button>
       </section>
       <div class="clinic-strip"><span>${icon('pin')} Islamabad, Pakistan</span><span>${icon('calendar')} Monday to Friday</span><span>${icon('shield')} You confirm every change</span></div>
       <section class="public-section" id="specialties" aria-labelledby="specialties-title">
-        <div class="section-intro"><h2 id="specialties-title">Find the right care.</h2><p>Choose from three clinic specialties.</p></div>
+        <div class="section-intro"><h2 id="specialties-title">Find the right care.</h2></div>
         <div class="specialties">${specialties.map(([glyph, title, copy]) =>
           `<article><span class="specialty-icon">${icon(glyph)}</span><h3>${title}</h3><p>${copy}</p></article>`).join('')}</div>
       </section>
@@ -81,6 +136,7 @@ function home(route) {
           <li><strong>Confirm your visit</strong><p>Review the details and confirm when you’re ready.</p></li></ol>
       </section>
     </div></main><footer class="public-footer"><div class="public-wrap">${brand()}<span>ShifaCare Family Clinic · Islamabad</span><a class="quiet-link" href="${access}">Clinic portal ${icon('diagonal')}</a></div></footer>`);
+  enhanceView();
   if (route !== 'home') document.getElementById(route)?.scrollIntoView({ block: 'start' });
   else window.scrollTo(0, 0);
 }
@@ -88,8 +144,8 @@ function home(route) {
 function login() {
   setView(`${publicNav()}<main id="main" class="public-wrap login-layout" tabindex="-1">
     <section class="login-story reveal"><a class="quiet-link" href="#home">${icon('arrow', 'back-icon')} Back to clinic</a>
-      <h1>Welcome<br><em>back.</em></h1><p>Sign in to manage your ShifaCare appointments.</p>
-      <div class="login-art" aria-hidden="true">${mascot('greeting')}</div>
+      <h1 data-text-reveal>Welcome<br><em>back.</em></h1><p>Sign in to manage your ShifaCare appointments.</p>
+      <button type="button" class="login-art" data-open-shifu data-shifu-track aria-label="Start a chat with Shifu">${mascot('greeting')}</button>
     </section>
     <section class="login-panel reveal" aria-labelledby="login-title">
       <h2 id="login-title">Sign in</h2>
@@ -101,9 +157,14 @@ function login() {
         <p class="form-feedback" role="alert">${esc(loginNotice)}</p>
         <button type="submit" class="button dark submit-login">Sign in ${icon('arrow')}</button>
       </form>
-      <details class="demo"><summary>Demo accounts</summary><p>Password for all demo accounts is <code>Demo123!</code>.</p>
+      <section class="demo" aria-labelledby="demo-title"><h3 id="demo-title">Try a demo dashboard</h3>
+      <div class="demo-shortcuts">${featuredDemos.map(([account, title, description, glyph]) =>
+        `<button type="button" data-demo-login="${account}"><span class="feature-icon">${icon(glyph)}</span>
+        <span><strong>${title}</strong><small>${description}</small></span>${icon('arrow')}</button>`).join('')}</div>
+      <p class="form-feedback" role="alert" data-demo-feedback></p>
+      <details><summary>Other demo accounts</summary><p>Use <code>${demoPassword}</code> for all demo accounts.</p>
       ${Object.entries(demoGroups).map(([group, accounts]) => `<div class="demo-group"><strong>${group}</strong><div>${accounts.map(name => `<button type="button" data-demo="${name}">${name}</button>`).join('')}</div></div>`).join('')}
-      </details>
+      </details></section>
     </section></main>`);
   loginNotice = '';
   window.scrollTo(0, 0);
@@ -116,7 +177,24 @@ function login() {
     button.setAttribute('aria-pressed', show);
     button.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
   });
-  app.querySelector('.demo').addEventListener('click', event => {
+  app.querySelector('.demo').addEventListener('click', async event => {
+    const quick = event.target.closest('[data-demo-login]');
+    if (quick) {
+      const controls = app.querySelectorAll('[data-demo-login]');
+      const feedback = app.querySelector('[data-demo-feedback]');
+      feedback.textContent = '';
+      controls.forEach(button => { button.disabled = true; });
+      quick.setAttribute('aria-busy', 'true');
+      try {
+        await startDemo(quick.dataset.demoLogin);
+      } catch (error) {
+        if (quick.isConnected) feedback.textContent = error.message;
+      } finally {
+        controls.forEach(button => { button.disabled = false; });
+        quick.removeAttribute('aria-busy');
+      }
+      return;
+    }
     const pick = event.target.closest('[data-demo]');
     if (!pick) return;
     form.elements.email.value = `${pick.dataset.demo}@shifacare.example`;
@@ -130,12 +208,11 @@ function login() {
     button.textContent = 'Signing in…';
     feedback.textContent = '';
     try {
-      const result = await clinic.login({ email: form.elements.email.value.trim(), password: password.value });
+      const result = await authenticate({
+        email: form.elements.email.value.trim(), password: password.value,
+      }, viewInteractions.signal);
       if (!form.isConnected) return;
-      if (!routesFor(result.user.role)) throw new Error('This account has no supported portal role.');
-      setSession(result.token);
-      user = result.user;
-      go('overview');
+      acceptLogin(result);
     } catch (error) {
       feedback.textContent = error.message;
     } finally {
@@ -143,11 +220,13 @@ function login() {
       button.innerHTML = `Sign in ${icon('arrow')}`;
     }
   });
+  enhanceView();
 }
 
 function signOut(expired = false) {
   setSession();
   user = null;
+  reopenChat = false;
   if (dialog.open) dialog.close();
   if (expired) loginNotice = 'Your session expired. Sign in again to continue.';
   else notify('Signed out.');
@@ -181,6 +260,7 @@ async function render() {
     cleanup = mountDashboard(app, { user, config, route: target, go, signOut });
     window.scrollTo(0, 0);
     app.querySelector('#main').focus({ preventScroll: true });
+    enhanceView({ chatIsOpen: target === 'assistant' });
   } catch (error) {
     if (version !== currentRender) return;
     setView(`<main id="main" class="boot"><p role="alert">${esc(error.message)}</p><div class="actions">

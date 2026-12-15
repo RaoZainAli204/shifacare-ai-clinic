@@ -21,7 +21,7 @@ In a second terminal, from the repository root:
 python -m http.server 5173 --bind 127.0.0.1 --directory frontend
 ```
 
-Open [the local portal](http://127.0.0.1:5173/). The sign-in page lists the original demo accounts with the shared demo password. **Reset demo data** restores the clinic seed appointments and clears demo chat history, so use it with a disposable or designated demo database.
+Open [the local portal](http://127.0.0.1:5173/). The sign-in page offers one-click patient, doctor, and reception demos backed by the original demo accounts. Select **Start a chat** on the home page to open Shifu. The popup can start the patient demo and reopen the chat after sign-in. **Reset demo data** restores the clinic seed appointments and clears demo chat history, so use it with a disposable or designated demo database.
 
 The frontend uses same-origin `/api` by default when deployed. The local preview on port 5173 talks to FastAPI on port 8000. For a separately hosted frontend and backend, set the `clinic-api-base` meta value in `index.html` to the API origin and allow the frontend origin in the backend's `CORS_ORIGINS`.
 
@@ -31,12 +31,16 @@ The frontend uses same-origin `/api` by default when deployed. The local preview
 | --- | --- |
 | `index.html` | Static entry point, API origin configuration, dialog, and status region |
 | `styles.css` | Public and dashboard design tokens, responsive layouts, and reduced-motion rules |
+| `fonts.css`, `assets/fonts/` | Self-hosted Manrope, DM Sans, and Newsreader variable fonts and licenses |
 | `assets/mark.svg` | Original clinic mark and favicon |
 | `js/app.js` | Public views, login, session restoration, and role routing |
 | `js/dashboard.js` | Patient appointment actions, doctor availability, and reception filters and changes |
 | `js/chat.js` | Conversation UI, suggested prompts, progress, retry, and mascot state |
+| `js/popup.js` | Keyboard-accessible Shifu dialog and patient demo entry |
+| `js/shifu.js`, `vendor/` | Original SVG character and lazy-loaded GSAP motion |
 | `js/api.js` | Bearer-token requests, appointment and availability adapters, NDJSON chat transport |
-| `js/ui.js` | Shared icon paths, mascot, dialogs, status labels, and appointment cards |
+| `js/icons.js` | Local Lucide SVG icons and upstream licensing |
+| `js/ui.js` | Shared dialogs, status labels, and appointment cards |
 
 ## API integration
 
@@ -56,9 +60,9 @@ The chat adapter handles `status`, `message`, `appointments_changed`, `error`, a
 
 ## Design and motion
 
-`minimalist-ui.md` informs the public pages' warm paper, Georgia display headings, slim dividers, and split hero. `dashboard-ui.md` informs the navy sidebar, cool gray workspace, white panels, compact filters, and blue, green, and amber controls. Both use system fonts. The linked robot references informed an original, compact SVG character with an opaque visor, mint expressions, and a floating silhouette.
+`minimalist-ui.md` and `dashboard-ui.md` supplied the split hero, thin dividers, compact filters, and structured sidebar. The guides' off-white and blue palettes and their Georgia and system font choices were superseded by the approved Obsidian & Sage palette and Manrope, DM Sans, and Newsreader. The sage character reference informed the original SVG silhouette and expression.
 
-The web app uses inline line icons and CSS transitions. The mascot responds to greetings, hover, input focus, backend progress, success, error, and emergency replies. Emergency replies use a neutral face and hide booking suggestions. Reduced-motion settings keep content visible and suppress animation.
+Lucide SVGs provide the action and navigation icons. GSAP loads from the same origin when motion is enabled. Shifu follows fine pointers and responds to chat focus, backend progress, pending proposals, and their outcomes. Emergency replies use a neutral face and hide the playful greeting and booking suggestions. Reduced-motion settings keep expression changes and disable GSAP movement.
 
 ## Integration follow-up
 
