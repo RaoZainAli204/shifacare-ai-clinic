@@ -1,0 +1,220 @@
+"""ShifaCare API (FastAPI).
+
+Core REST API: auth, patient appointments, structured proposals + confirm,
+reception (all appointments, history, reset) and doctor views.
+The AI chat endpoint is added on top of the same booking service.
+"""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from typing import Literal
+
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from . import booking
+from .clinic import DOCTORS, fmt_date_full, fmt_date_short, get_doctor
+from .config import clinic_now, clinic_today, settings
+from .db import close_pool, ensure_db_ready
+from .deps import current_user, db, doctor_only, patient_only, reception_only
+from .models import CurrentUser
+from .security import create_token, verify_password
+from .seed import reset_demo_data
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("shifacare")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        ensure_db_ready()
+    except Exception:  # keep the process up so /api/health can report the problem
+        log.exception("Database initialisation failed")
+    yield
+    close_pool()
+
+
+app = FastAPI(title="ShifaCare AI Clinic API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ------------------------------------------------------------------ public
+
+@app.get("/api/health")
+def health(conn: psycopg.Connection = Depends(db)):
+    conn.execute("SELECT 1")
+    return {"ok": True, "ai_configured": bool(settings.ai_api_key)}
+
+
+@app.get("/api/config")
+def clinic_config():
+    today = clinic_today()
+    return {
+        "clinic_name": "ShifaCare Family Clinic",
+        "city": "Islamabad",
+        "clinic_today": today.isoformat(),
+        "clinic_now": clinic_now().isoformat(timespec="minutes"),
+        "clinic_date_label": f"Clinic date: {fmt_date_short(today)}",
+        "clinic_date_full": fmt_date_full(today),
+        "timezone": settings.clinic_timezone,
+        "slot_minutes": 30,
+        "doctors": [d.to_dict() for d in DOCTORS],
+    }
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, conn: psycopg.Connection = Depends(db)):
+    email = body.email.strip().lower()
+    row = conn.execute(
+        "SELECT id, email, full_name, role, doctor_id, password_hash FROM users WHERE email = %s", (email,)
+    ).fetchone()
+    if not row or not verify_password(body.password, row["password_hash"]):
+        raise HTTPException(401, "Incorrect email or password.")
+    user = CurrentUser(**{k: row[k] for k in ("id", "email", "full_name", "role", "doctor_id")})
+    return {"token": create_token(user.id, user.role), "user": user.to_dict()}
+
+
+@app.get("/api/auth/me")
+def me(user: CurrentUser = Depends(current_user)):
+    return {"user": user.to_dict()}
+
+
+# ----------------------------------------------------------------- shared
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, "Date must be YYYY-MM-DD.")
+
+
+@app.get("/api/schedule")
+def schedule(
+    date_: str = Query(None, alias="date"),
+    user: CurrentUser = Depends(current_user),
+    conn: psycopg.Connection = Depends(db),
+):
+    """Slot grid for one day. Only reception sees patient names."""
+    d = _parse_date(date_) or clinic_today()
+    return {"date": d.isoformat(), "date_label": fmt_date_full(d),
+            "doctors": booking.schedule_grid(conn, d, include_patients=user.role == "reception")}
+
+
+@app.get("/api/doctors/{doctor_id}/availability")
+def availability(doctor_id: int, date_: str = Query(..., alias="date"),
+                 _: CurrentUser = Depends(current_user), conn: psycopg.Connection = Depends(db)):
+    doctor = get_doctor(doctor_id)
+    if not doctor:
+        raise HTTPException(404, "Doctor not found.")
+    return booking.day_availability(conn, doctor, _parse_date(date_))
+
+
+# ---------------------------------------------------------------- patient
+
+@app.get("/api/appointments/mine")
+def my_appointments(user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
+    return {"appointments": booking.list_patient_appointments(conn, user.id)}
+
+
+class ProposalIn(BaseModel):
+    action: Literal["BOOK", "RESCHEDULE", "CANCEL"]
+    doctor_id: int | None = None
+    start: datetime | None = Field(None, description="Slot start, e.g. 2026-12-18T11:00")
+    appointment_id: int | None = None
+    reason: str | None = None
+
+
+def _outcome(o: booking.Outcome) -> dict:
+    return {"ok": o.ok, "code": o.code, "message": o.message, "payload": o.payload, "changed": o.changed}
+
+
+@app.post("/api/proposals")
+def create_proposal(body: ProposalIn, user: CurrentUser = Depends(patient_only),
+                    conn: psycopg.Connection = Depends(db)):
+    """Propose a change from structured data (e.g. tapping a suggested slot). Nothing is saved
+    to appointments until /confirm."""
+    if body.action == "BOOK":
+        doctor = get_doctor(body.doctor_id) if body.doctor_id else None
+        if not doctor or not body.start:
+            raise HTTPException(400, "doctor_id and start are required to book.")
+        return _outcome(booking.propose_booking(conn, user, doctor, body.start.replace(tzinfo=None), body.reason))
+
+    appt, problem = booking.pick_patient_appointment(conn, user, body.appointment_id)
+    if not appt or (body.appointment_id and appt["id"] != body.appointment_id):
+        raise HTTPException(404, problem or "Appointment not found.")
+    if body.action == "CANCEL":
+        return _outcome(booking.propose_cancellation(conn, user, appt))
+    if not body.start:
+        raise HTTPException(400, "start is required to reschedule.")
+    return _outcome(booking.propose_reschedule(conn, user, appt, body.start.replace(tzinfo=None)))
+
+
+@app.get("/api/proposals/pending")
+def pending_proposal(user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
+    return {"proposal": booking.get_pending_proposal(conn, user.id)}
+
+
+@app.post("/api/proposals/{proposal_id}/confirm")
+def confirm(proposal_id: int, user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
+    return _outcome(booking.confirm_proposal(conn, user, proposal_id))
+
+
+@app.post("/api/proposals/{proposal_id}/discard")
+def discard(proposal_id: int, user: CurrentUser = Depends(patient_only), conn: psycopg.Connection = Depends(db)):
+    return _outcome(booking.discard_proposal(conn, user, proposal_id))
+
+
+# -------------------------------------------------------------- reception
+
+@app.get("/api/admin/appointments")
+def admin_appointments(
+    doctor_id: int | None = None,
+    date_: str | None = Query(None, alias="date"),
+    status: str | None = None,
+    _: CurrentUser = Depends(reception_only),
+    conn: psycopg.Connection = Depends(db),
+):
+    return {"appointments": booking.list_all_appointments(conn, doctor_id, _parse_date(date_), status)}
+
+
+@app.get("/api/admin/changes")
+def admin_changes(limit: int = 50, _: CurrentUser = Depends(reception_only), conn: psycopg.Connection = Depends(db)):
+    return {"changes": booking.recent_changes(conn, min(max(limit, 1), 200))}
+
+
+@app.post("/api/admin/appointments/{appointment_id}/cancel")
+def admin_cancel(appointment_id: int, user: CurrentUser = Depends(reception_only),
+                 conn: psycopg.Connection = Depends(db)):
+    return _outcome(booking.reception_cancel(conn, user, appointment_id))
+
+
+@app.post("/api/admin/reset")
+def admin_reset(_: CurrentUser = Depends(reception_only), conn: psycopg.Connection = Depends(db)):
+    reset_demo_data(conn)
+    return {"ok": True, "message": "Demo data reset: 3 seed appointments restored, chats cleared."}
+
+
+# ----------------------------------------------------------------- doctor
+
+@app.get("/api/doctor/appointments")
+def doctor_appointments(user: CurrentUser = Depends(doctor_only), conn: psycopg.Connection = Depends(db)):
+    return {"doctor": get_doctor(user.doctor_id).to_dict(),
+            "appointments": booking.list_all_appointments(conn, doctor_id=user.doctor_id)}
