@@ -193,7 +193,8 @@ _APPT = {"type": "integer", "description": "Appointment id from the patient's up
 TOOLS: list[dict] = [
     _fn("list_doctors", "List clinic doctors, specialities and working hours."),
     _fn("get_my_appointments", "List this patient's own appointments."),
-    _fn("check_availability", "Free slots for a doctor on a date.",
+    _fn("check_availability",
+        "Free slots for a doctor on a date. Only for open questions; to book/move a specific time call the propose tool directly.",
         {"doctor": _DOCTOR, "date": _DATE}, ["doctor", "date"]),
     _fn("propose_booking", "Check a slot and show the patient a confirmation card for a new appointment.",
         {"doctor": _DOCTOR, "date": _DATE, "time": _TIME,

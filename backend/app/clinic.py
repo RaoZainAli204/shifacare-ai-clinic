@@ -345,7 +345,7 @@ def day_slots(doctor: Doctor, d: date) -> list[datetime]:
     return [dt for dt in (datetime.combine(d, t) for t in doctor.slot_times()) if dt > now]
 
 
-def calendar_lines(days: int = 14, today: date | None = None) -> list[str]:
+def calendar_lines(days: int = 14, today: date | None = None, compact: bool = False) -> list[str]:
     """Human/AI readable calendar used in the system prompt."""
     today = today or clinic_today()
     lines = []
@@ -360,10 +360,10 @@ def calendar_lines(days: int = 14, today: date | None = None) -> list[str]:
             tags.append("day after tomorrow / parson")
         if d == next_weekday(d.weekday(), today):
             tags.append(f'"{DAY_NAMES[d.weekday()]}" / "next {DAY_NAMES[d.weekday()]}"')
-        if d.weekday() >= 5:
+        if d.weekday() >= 5 and not compact:
             tags.append("CLINIC CLOSED")
         open_docs = [doc.short_name for doc in DOCTORS if doc.works_on(d) and d.weekday() < 5]
-        extra = f" — doctors working: {', '.join(open_docs)}" if open_docs else ""
+        extra = f" — doctors working: {', '.join(open_docs)}" if open_docs and not compact else ""
         tag_text = f" ({'; '.join(tags)})" if tags else ""
         lines.append(f"- {d.isoformat()} = {fmt_date_full(d)}{tag_text}{extra}")
     return lines

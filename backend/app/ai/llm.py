@@ -7,6 +7,8 @@ comma separated; an optional second provider can be set with AI_FALLBACK_*.
 from __future__ import annotations
 
 import logging
+import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +18,8 @@ from openai import OpenAI
 from ..config import settings
 
 log = logging.getLogger(__name__)
+
+MAX_RATE_LIMIT_WAIT = 12.0  # seconds we are willing to wait for Groq's per-minute budget
 
 
 class AIUnavailable(Exception):
@@ -58,37 +62,61 @@ class LLMClient:
                                         timeout=settings.ai_timeout_seconds, max_retries=0)
         return self._clients[key]
 
+    def _try(self, cand: Candidate, messages: list[dict], tools: list[dict], errors: list[str],
+             waits: list[float]) -> Any | None:
+        kwargs: dict[str, Any] = {
+            "model": cand.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": 0.2,
+            # Groq counts max_tokens against the per-minute token budget, so keep it modest.
+            "max_tokens": 600,
+        }
+        if "gpt-oss" in cand.model:
+            kwargs["extra_body"] = {"reasoning_effort": "low"}  # faster, fewer tokens
+        for attempt in range(2):
+            try:
+                resp = self._client(cand).chat.completions.create(**kwargs)
+                if not resp.choices:
+                    raise RuntimeError("empty response")
+                return resp.choices[0].message
+            except openai.RateLimitError as e:
+                errors.append(f"{cand.model}: rate limited")
+                m = re.search(r"try again in ([\d.]+)s", str(e))
+                waits.append(float(m.group(1)) if m else 30.0)
+                log.warning("AI rate limited (%s): retry in %ss", cand.model, waits[-1])
+                return None
+            except openai.BadRequestError as e:
+                # Groq returns 400 "tool_use_failed" when the model writes a malformed tool call:
+                # worth one retry on the same model.
+                errors.append(f"{cand.model}: {e}")
+                log.warning("AI bad request (%s, attempt %s): %s", cand.model, attempt + 1, e)
+                if "tool_use_failed" not in str(e):
+                    return None
+            except Exception as e:  # timeout, 5xx, auth ...
+                errors.append(f"{cand.model}: {type(e).__name__}: {e}")
+                log.warning("AI call failed (%s): %s", cand.model, e)
+                return None
+        return None
+
     def chat(self, messages: list[dict], tools: list[dict]) -> Any:
-        """Return the assistant message (with .content / .tool_calls) from the first model that answers."""
+        """Return the assistant message (with .content / .tool_calls) from the first model that answers.
+
+        Tries every model once; if all were only rate limited for a few seconds (per-minute
+        token budget), waits that long and tries one more round.
+        """
         errors: list[str] = []
-        for cand in _candidates():
-            kwargs: dict[str, Any] = {
-                "model": cand.model,
-                "messages": messages,
-                "tools": tools,
-                "tool_choice": "auto",
-                "temperature": 0.2,
-                "max_tokens": 1024,
-            }
-            if "gpt-oss" in cand.model:
-                kwargs["extra_body"] = {"reasoning_effort": "low"}  # faster, fewer tokens
-            for attempt in range(2):
-                try:
-                    resp = self._client(cand).chat.completions.create(**kwargs)
-                    if not resp.choices:
-                        raise RuntimeError("empty response")
-                    return resp.choices[0].message
-                except openai.BadRequestError as e:
-                    # Groq returns 400 "tool_use_failed" when the model writes a malformed tool call:
-                    # worth one retry on the same model.
-                    errors.append(f"{cand.model}: {e}")
-                    log.warning("AI bad request (%s, attempt %s): %s", cand.model, attempt + 1, e)
-                    if "tool_use_failed" not in str(e):
-                        break
-                except Exception as e:  # rate limit, timeout, 5xx, auth ...
-                    errors.append(f"{cand.model}: {type(e).__name__}: {e}")
-                    log.warning("AI call failed (%s): %s", cand.model, e)
-                    break
+        for round_no in range(2):
+            waits: list[float] = []
+            for cand in _candidates():
+                msg = self._try(cand, messages, tools, errors, waits)
+                if msg is not None:
+                    return msg
+            if round_no == 0 and waits and min(waits) <= MAX_RATE_LIMIT_WAIT:
+                time.sleep(min(waits) + 0.5)
+                continue
+            break
         raise AIUnavailable("; ".join(errors) or "No AI provider configured")
 
 

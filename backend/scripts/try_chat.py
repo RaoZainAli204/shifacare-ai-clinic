@@ -6,7 +6,9 @@
 Uses DATABASE_URL from .env and presses "Reset demo data" first in scenario mode.
 """
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -43,7 +45,10 @@ def main() -> None:
         else:
             client.post("/api/admin/reset", headers=auth("reception"))
             runs = SCENARIOS
-        for who, text in runs:
+        delay = float(os.getenv("TRY_CHAT_DELAY", "8"))
+        for i, (who, text) in enumerate(runs):
+            if i:
+                time.sleep(delay)  # pace like a human (Groq free tier: 8K tokens/minute)
             print(f"\n=== {who}: {text}")
             r = client.post("/api/chat", headers=auth(who), json={"message": text})
             for line in r.text.splitlines():
