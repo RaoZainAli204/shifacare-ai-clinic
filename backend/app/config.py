@@ -34,7 +34,10 @@ class Settings:
 
     # AI provider (any OpenAI-compatible API). Default: Groq free tier.
     # AI_MODEL may list several models (comma separated), tried in order.
+    # AI_API_KEYS may list extra keys (comma separated, ideally from different Groq accounts);
+    # they are rotated automatically when one is rate limited or out of daily quota.
     ai_api_key: str = _env("AI_API_KEY") or _env("GROQ_API_KEY")
+    ai_api_keys: list[str] = [k.strip() for k in _env("AI_API_KEYS").split(",") if k.strip()]
     ai_base_url: str = _env("AI_BASE_URL", "https://api.groq.com/openai/v1")
     ai_model: str = _env("AI_MODEL", "openai/gpt-oss-120b,openai/gpt-oss-20b")
     # Optional second provider, used when the first one fails / is rate limited

@@ -109,6 +109,27 @@ message ─► guards (no AI): emergency → 1122 · "yes"/"no" with a pending c
 The AI never sees or writes SQL, never receives a patient id, and cannot approve its own proposal.
 Typical cost: 1 model call per message; yes/no, emergency and privacy replies cost 0.
 
+## Guardrails, security and fallbacks
+
+| Layer | What it stops |
+|---|---|
+| Per-user rate limit (10 msgs/min) | Spam draining the AI quota |
+| Emergency check (before AI) | Booking instead of "call 1122 now" |
+| Medical-advice check (before AI) + output filter | Diagnoses, medicine names, doses |
+| Privacy check (before AI) + output filter on other patients' names | Leaking other patients |
+| Prompt scope rule | Off-topic chat (answers with a fixed "appointments only" line) |
+| Tools scoped to the session patient | Acting on another patient's booking |
+| Propose → confirm in a later message / button | AI changing data without consent |
+| Rules re-checked at confirm + `UNIQUE(doctor, start)` + one booking per patient per slot + max 5 upcoming | Double / overlapping bookings, hoarding |
+| Key rotation (`AI_API_KEYS`) + model fallback + cooldown on exhausted keys | Free-tier limits |
+| AI failure → clear message, nothing changed | Silent failures |
+
+Every turn is logged (`turn user=… path=… tools=[…] secs=…`), every AI call logs the key/model used and tokens.
+`scripts/eval_agent.py` runs 20 live checks (all PDF tests + attacks) against the real model.
+
+No RAG: the knowledge is three doctors and a few rules, and it changes with every booking, so it is
+read live from the database through tools rather than retrieved from documents.
+
 ## Response shapes the frontend renders
 
 Every propose/confirm call returns `{ok, code, message, payload, changed}`:

@@ -41,6 +41,11 @@ class Doctor:
         return slots
 
     @property
+    def speciality_short(self) -> str:
+        """'Paediatrician (children)' -> 'Paediatrician' (for use inside brackets)."""
+        return self.speciality.split(" (")[0]
+
+    @property
     def last_slot(self) -> time:
         return self.slot_times()[-1]
 
@@ -321,7 +326,7 @@ def check_slot_rules(doctor: Doctor, start: datetime) -> tuple[str, str] | None:
         )
     if not doctor.works_on(d):
         return SlotProblem.DOCTOR_OFF, (
-            f"{doctor.name} ({doctor.speciality}) does not work on {DAY_NAMES[d.weekday()]}s. "
+            f"{doctor.name} ({doctor.speciality_short}) does not work on {DAY_NAMES[d.weekday()]}s. "
             f"{doctor.short_name} works {doctor.days_label}, {doctor.hours_label}."
         )
     t = start.time()

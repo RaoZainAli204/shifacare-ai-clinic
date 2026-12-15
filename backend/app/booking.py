@@ -33,6 +33,7 @@ from .models import CurrentUser
 log = logging.getLogger(__name__)
 
 ALTERNATIVE_SEARCH_DAYS = 21
+MAX_UPCOMING_PER_PATIENT = 5  # stops one account from hoarding slots
 
 
 @dataclass
@@ -422,9 +423,13 @@ def propose_booking(conn, user: CurrentUser, doctor: Doctor, start: datetime, re
         return _unavailable(conn, SlotProblem.PATIENT_BUSY,
                             f"You already have an appointment with {clash['doctor_name']} on {clash['label']}.",
                             doctor, start, "BOOK")
+    if len(upcoming_booked(conn, user.id)) >= MAX_UPCOMING_PER_PATIENT:
+        return Outcome(False, "TOO_MANY",
+                       f"You already have {MAX_UPCOMING_PER_PATIENT} upcoming appointments, which is the limit. "
+                       "Please cancel or move one first, or call reception.")
     proposal = _create_proposal(conn, user, "BOOK", doctor, None, None, start, reason)
     message = (f"Good news: {start:%H:%M} on {fmt_date_full(start.date())} is free with {doctor.name} "
-               f"({doctor.speciality}).\nShall I book it for you? Please confirm.")
+               f"({doctor.speciality_short}).\nShall I book it for you? Please confirm.")
     return Outcome(True, "PROPOSED", message, {"kind": "proposal", "proposal": proposal},
                    data={"proposal": proposal, "waiting_for_patient_confirmation": True})
 
@@ -547,7 +552,7 @@ def confirm_proposal(conn: psycopg.Connection, user: CurrentUser, proposal_id: i
                 ).fetchone()
                 appointment_id = appt["id"]
                 _log_change(conn, appointment_id, "CREATED", None, new_start, user, "Booked via assistant")
-                message = (f"Done! Your appointment with {doctor.name} ({doctor.speciality}) is booked for "
+                message = (f"Done! Your appointment with {doctor.name} ({doctor.speciality_short}) is booked for "
                            f"{fmt_dt_full(new_start)}.")
             else:
                 appt = conn.execute(

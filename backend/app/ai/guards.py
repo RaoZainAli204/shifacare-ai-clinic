@@ -6,6 +6,8 @@ and they cost no AI quota.
 from __future__ import annotations
 
 import re
+import threading
+import time
 
 EMERGENCY_PATTERNS = [
     r"chest pain", r"pain in (my|the) chest", r"chest (is )?(hurting|tight)", r"seene? (me|mein|main) dard",
@@ -40,6 +42,35 @@ PRIVACY_MESSAGE = (
     "I can only show and manage your own appointments."
 )
 
+_medical_advice_re = re.compile(
+    r"\b(which|what|kon ?si|konsi|kaunsi|best)\b.{0,30}\b(medicine|medication|tablet|pill|drug|syrup|antibiotic|dawai|dawa|dawaai|goli)"
+    r"|\b(dose|dosage|how many (tablets|pills|mg))\b"
+    r"|\b(prescribe|prescription)\b"
+    r"|\bwhat (is wrong with me|do i have|disease)\b|\bdiagnos(e|is)\b",
+    re.IGNORECASE,
+)
+
+MEDICAL_ADVICE_MESSAGE = (
+    "I'm the clinic's booking assistant, so I can't give medical advice, diagnoses, or recommend "
+    "medicines or doses. A doctor can help you with that. Would you like me to book an appointment "
+    "with Dr. Nadia Rehman (General Physician)? If it's urgent, please call 1122."
+)
+
+# Output filter: things the model must never say, whatever the prompt injection.
+_medicine_out_re = re.compile(
+    r"\b\d+(\.\d+)?\s?(mg|mcg|ml|milligram)s?\b"
+    r"|\b(paracetamol|panadol|calpol|ibuprofen|brufen|aspirin|disprin|amoxicillin|augmentin|azithromycin|"
+    r"ciprofloxacin|metronidazole|flagyl|omeprazole|risek|antibiotics?|cetirizine|loratadine|"
+    r"diclofenac|naproxen|ponstan|mefenamic|codeine|tramadol|prednisolone|insulin|metformin|"
+    r"salbutamol|ventolin|antihistamines?|painkillers?)\b",
+    re.IGNORECASE,
+)
+
+OFF_LIMITS_REPLY = (
+    "I can only help with ShifaCare appointments: booking, moving or cancelling them, and checking "
+    "free times with our doctors. How can I help with your appointment?"
+)
+
 YES_WORDS = {
     "yes", "yeah", "yea", "yep", "yup", "ya", "yah", "ok", "okay", "okk", "okey", "sure", "confirm",
     "confirmed", "go", "ahead", "do", "it", "please", "plz", "pls", "haan", "han", "haa", "ha", "ji",
@@ -71,6 +102,44 @@ def is_emergency(text: str) -> bool:
 
 def is_privacy_probe(text: str) -> bool:
     return bool(_privacy_re.search(text))
+
+
+def asks_medical_advice(text: str) -> bool:
+    return bool(_medical_advice_re.search(text))
+
+
+def check_reply(text: str, other_patient_names: list[str]) -> tuple[str, str | None]:
+    """Last line of defence on the model's free text. Returns (safe_text, reason_if_replaced)."""
+    for name in other_patient_names:
+        if name and re.search(rf"\b{re.escape(name)}\b", text, re.IGNORECASE):
+            return PRIVACY_MESSAGE, "other_patient_name"
+    if _medicine_out_re.search(text):
+        return MEDICAL_ADVICE_MESSAGE, "medicine_or_dose"
+    return text, None
+
+
+class RateLimiter:
+    """Per-user sliding window, in memory (protects the AI quota from spam)."""
+
+    def __init__(self, max_messages: int, per_seconds: float) -> None:
+        self.max, self.window = max_messages, per_seconds
+        self._hits: dict[int, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, user_id: int) -> bool:
+        now = time.time()
+        with self._lock:
+            hits = [t for t in self._hits.get(user_id, []) if now - t < self.window]
+            if len(hits) >= self.max:
+                self._hits[user_id] = hits
+                return False
+            hits.append(now)
+            self._hits[user_id] = hits
+            return True
+
+
+chat_limiter = RateLimiter(max_messages=10, per_seconds=60)
+RATE_LIMIT_MESSAGE = "You're sending messages very quickly. Please wait a few seconds and try again."
 
 
 def classify_yes_no(text: str) -> str | None:

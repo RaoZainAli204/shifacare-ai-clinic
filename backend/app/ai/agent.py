@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import uuid
 from typing import Iterator
 
@@ -81,7 +82,13 @@ def run_turn(conn: psycopg.Connection, user: CurrentUser, text: str) -> Iterator
         yield from reply(out.message, out.payload, out.changed)
 
     # 1. Deterministic guards --------------------------------------------------
+    if not guards.chat_limiter.allow(user.id):
+        log.warning("turn user=%s path=rate_limited", user.id)
+        yield from reply(guards.RATE_LIMIT_MESSAGE, {"kind": "error"})
+        return
+
     if guards.is_emergency(text):
+        log.info("turn user=%s path=emergency", user.id)
         yield from reply(guards.EMERGENCY_MESSAGE, {"kind": "emergency"})
         return
 
@@ -90,13 +97,22 @@ def run_turn(conn: psycopg.Connection, user: CurrentUser, text: str) -> Iterator
         answer = guards.classify_yes_no(text)
         if answer == "yes":
             yield _status("Saving your change...")
-            yield from reply_outcome(booking.confirm_proposal(conn, user, pending["id"]))
+            out = booking.confirm_proposal(conn, user, pending["id"])
+            log.info("turn user=%s path=quick_yes proposal=%s code=%s", user.id, pending["id"], out.code)
+            yield from reply_outcome(out)
             return
         if answer == "no":
+            log.info("turn user=%s path=quick_no proposal=%s", user.id, pending["id"])
             yield from reply_outcome(booking.discard_proposal(conn, user, pending["id"]))
             return
 
+    if guards.asks_medical_advice(text):
+        log.info("turn user=%s path=medical_advice_refused", user.id)
+        yield from reply(guards.MEDICAL_ADVICE_MESSAGE, {"kind": "refusal"})
+        return
+
     if guards.is_privacy_probe(text):
+        log.info("turn user=%s path=privacy_refused", user.id)
         own = booking.upcoming_booked(conn, user.id)
         if own:
             content = (guards.PRIVACY_MESSAGE + "\nYour own upcoming appointments:\n"
@@ -118,18 +134,28 @@ def run_turn(conn: psycopg.Connection, user: CurrentUser, text: str) -> Iterator
     messages += chat_store.recent_for_llm(conn, user.id, before_id=user_msg["id"])
     messages.append({"role": "user", "content": text})
     ctx = ToolContext(conn=conn, user=user, pending_at_start=pending)
+    started = time.time()
+    trace: list[str] = []
+
+    def done(path: str) -> None:
+        log.info("turn user=%s path=%s tools=%s secs=%.1f", user.id, path, trace or "-", time.time() - started)
 
     for step in range(MAX_STEPS):
         try:
             answer = llm.chat(messages, TOOLS)
-        except AIUnavailable as e:
-            log.error("AI unavailable: %s", e)
+        except AIUnavailable:
+            done("ai_unavailable")
             yield from reply(AI_DOWN_MESSAGE, {"kind": "error"})
             return
 
         calls = answer.tool_calls or []
         if not calls:
-            yield from reply(_clean(answer.content) or FALLBACK_MESSAGE)
+            safe, why = guards.check_reply(_clean(answer.content) or FALLBACK_MESSAGE,
+                                           _other_patient_names(conn, user.id))
+            if why:
+                log.warning("turn user=%s reply replaced by output guard: %s", user.id, why)
+            done("ai_text" if not why else f"ai_text_blocked_{why}")
+            yield from reply(safe, {"kind": "refusal"} if why else None)
             return
 
         call_dicts = [_tool_call_dict(tc) for tc in calls]
@@ -142,14 +168,27 @@ def run_turn(conn: psycopg.Connection, user: CurrentUser, text: str) -> Iterator
                     args = {}
             except json.JSONDecodeError:
                 args = {}
-            log.info("tool %s %s", name, args)
+            log.info("tool user=%s %s %s", user.id, name, args)
             result = yield from _drive(run_tool(name, args, ctx))
+            trace.append(f"{name}:{result.final.code if result.final else ('ok' if result.data.get('ok', True) else 'error')}")
             messages.append({"role": "tool", "tool_call_id": call["id"],
                              "content": json.dumps(result.data, default=str)})
             if result.final is not None:
+                done("ai_tool")
                 yield from reply_outcome(result.final)
                 return
         if step == 0:
             yield _status("Thinking...")
 
+    done("max_steps")
     yield from reply(FALLBACK_MESSAGE)
+
+
+def _other_patient_names(conn: psycopg.Connection, user_id: int) -> list[str]:
+    """First and full names of every OTHER patient, for the output privacy filter."""
+    rows = conn.execute("SELECT full_name FROM users WHERE role = 'patient' AND id <> %s", (user_id,)).fetchall()
+    names: list[str] = []
+    for r in rows:
+        names.append(r["full_name"])
+        names.extend(p for p in r["full_name"].split() if len(p) > 3)
+    return names
