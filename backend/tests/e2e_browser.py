@@ -46,6 +46,7 @@ def step(name):
                     pg = a[0]
                     if hasattr(pg, "evaluate"):
                         pg.evaluate("sessionStorage.clear(); localStorage.clear()")
+                        pg.goto("about:blank")  # a real reload, so no dialog or state survives
                         pg.goto(a[1] + "/#login")
                 except Exception:  # noqa: BLE001
                     pass

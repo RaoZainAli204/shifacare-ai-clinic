@@ -138,6 +138,10 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
     return load();
   }
 
+  function refreshInBackground() {
+    Promise.resolve(refreshPatient()).catch(() => {});
+  }
+
   function profile() {
     view.innerHTML = panel('Account details', `<div class="profile-card"><span class="initials">${esc(initials(user.full_name))}</span>
       <dl><div><dt>Name</dt><dd>${esc(user.full_name)}</dd></div><div><dt>Email</dt><dd>${esc(user.email)}</dd></div>
@@ -354,8 +358,11 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
     try {
       const outcome = await appointments.propose(body);
       if (signal.aborted) return;
+      // Unlock before the dialog appears: a Confirm click must never be swallowed while the
+      // page behind the dialog is still refreshing (slow networks made this visible).
+      busy = false;
       showOutcome(outcome);
-      await refreshPatient();
+      refreshInBackground();
     } catch (error) {
       if (!signal.aborted && dialog.open && dialog.querySelector('[data-dialog-feedback]')) setDialogFeedback(error.message);
       else if (!signal.aborted) notify(error.message);
@@ -373,8 +380,9 @@ export function mountDashboard(app, { user, config, route, go, signOut }) {
     try {
       const result = await appointments.resolve(button.dataset.id, button.dataset.resolution);
       if (signal.aborted) return;
+      resolving = false;
       showOutcome(result);
-      await refreshPatient();
+      refreshInBackground();
     } catch (error) {
       if (!signal.aborted) notify(error.message);
     } finally {
