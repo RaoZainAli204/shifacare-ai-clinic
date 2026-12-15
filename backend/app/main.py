@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Literal
@@ -17,6 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
@@ -59,6 +62,11 @@ if settings.jwt_secret == "dev-only-secret-change-me":
     log.critical("JWT_SECRET is not set: using an insecure development secret!")
 
 
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+       "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
+       "frame-ancestors 'none'")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
@@ -69,6 +77,10 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+    else:
+        # Web app: always revalidate so a redeploy is picked up immediately (ETag keeps it cheap).
+        response.headers.setdefault("Cache-Control", "no-cache")
+        response.headers.setdefault("Content-Security-Policy", CSP)
     return response
 
 
@@ -292,3 +304,13 @@ def admin_reset(_: CurrentUser = Depends(reception_only), conn: psycopg.Connecti
 def doctor_appointments(user: CurrentUser = Depends(doctor_only), conn: psycopg.Connection = Depends(db)):
     return {"doctor": get_doctor(user.doctor_id).to_dict(),
             "appointments": booking.list_all_appointments(conn, doctor_id=user.doctor_id)}
+
+
+# --------------------------------------------------------------- web app
+# The static frontend (../frontend) is served from the same origin, so one link serves
+# both the UI and /api. Mounted last so every /api route above takes priority.
+FRONTEND_DIR = Path(os.getenv("FRONTEND_DIR") or Path(__file__).resolve().parents[2] / "frontend")
+if FRONTEND_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+else:
+    log.warning("Frontend folder not found at %s; serving the API only", FRONTEND_DIR)

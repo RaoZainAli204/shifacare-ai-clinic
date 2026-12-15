@@ -155,8 +155,22 @@ Every propose/confirm call returns `{ok, code, message, payload, changed}`:
 - `code` values: `PROPOSED`, `CONFIRMED`, `DISCARDED`, `TAKEN`, `CLINIC_CLOSED`, `DOCTOR_OFF`,
   `OUTSIDE_HOURS`, `NOT_ON_SLOT`, `PAST`, `PATIENT_BUSY`, `SAME_SLOT`.
 
-## Deployment (Vercel + Supabase)
+## Deployment (Railway + Supabase)
 
-- Vercel env vars: `DATABASE_URL` (Supabase **transaction pooler** URI, port 6543), `JWT_SECRET`,
-  `CLINIC_TODAY`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` (+ optional fallback).
-- Deployment Protection must be **off** so judges can open the link.
+- One Railway service builds the root `Dockerfile`: FastAPI serves the API under `/api` and the
+  static frontend (`frontend/`) at `/`, so there is one origin and no CORS. Healthcheck: `/api/config`.
+- Railway variables: `DATABASE_URL` (Supabase **transaction pooler** URI, port 6543), `JWT_SECRET`,
+  `CLINIC_TODAY`, `AI_API_KEY`, `AI_API_KEYS`, `AI_FALLBACK_API_KEY` (+ optional `AI_MODEL`, `AI_BASE_URL`).
+  Secrets live only there and in the git-ignored `backend/.env`.
+- On start the app applies `schema.sql` only when its fingerprint (stored as a comment on `doctors`)
+  changed, with a 10 s lock timeout, so restarts never queue behind live traffic.
+- Pushing to `main` redeploys.
+
+## Tests
+
+- `pip install -r backend/requirements-dev.txt`, then `pytest` in `backend/`: 39 tests (clinic rules,
+  guards, auth, API flow, agent with a scripted fake LLM). They run on a throwaway embedded Postgres
+  (pgserver); set `TEST_DATABASE_URL` to use another database.
+- `python tests/e2e_browser.py [BASE_URL]`: real Chrome (Playwright) through all four judge tests,
+  booking form, sign-up, doctor view, session, reset, mobile layout and console/CSP errors (24 checks).
+  Without a URL it starts its own server on a local Postgres; it uses the real AI for 3 messages.

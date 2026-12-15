@@ -156,6 +156,7 @@ function login() {
           <button class="icon-button" type="button" aria-label="Show password" aria-pressed="false" data-visibility>${icon('eye')}</button></div>
         <p class="form-feedback" role="alert">${esc(loginNotice)}</p>
         <button type="submit" class="button dark submit-login">Sign in ${icon('arrow')}</button>
+        <p class="auth-switch">New to ShifaCare? <a href="#signup">Create an account</a></p>
       </form>
       <section class="demo" aria-labelledby="demo-title"><h3 id="demo-title">Try a demo dashboard</h3>
       <div class="demo-shortcuts">${featuredDemos.map(([account, title, description, glyph]) =>
@@ -223,7 +224,103 @@ function login() {
   enhanceView();
 }
 
+const passwordRule = 'At least 8 characters, with a letter and a number.';
+
+function passwordToggle(form, input) {
+  form.querySelectorAll('[data-visibility]').forEach(button => button.addEventListener('click', () => {
+    const target = form.elements[button.dataset.visibility] ?? input;
+    const show = target.type === 'password';
+    target.type = show ? 'text' : 'password';
+    button.setAttribute('aria-pressed', show);
+    button.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  }));
+}
+
+function signup() {
+  setView(`${publicNav()}<main id="main" class="public-wrap login-layout" tabindex="-1">
+    <section class="login-story reveal"><a class="quiet-link" href="#login">${icon('arrow', 'back-icon')} Back to sign in</a>
+      <h1 data-text-reveal>Join<br><em>ShifaCare.</em></h1><p>Create a patient account to book and manage your clinic visits with Shifu.</p>
+      <button type="button" class="login-art" data-open-shifu data-shifu-track aria-label="Start a chat with Shifu">${mascot('greeting')}</button>
+    </section>
+    <section class="login-panel reveal" aria-labelledby="signup-title">
+      <h2 id="signup-title">Create your account</h2>
+      <form id="signup-form" class="auth-form" novalidate>
+        <label>Full name <input name="full_name" autocomplete="name" placeholder="e.g. Sara Khan" maxlength="60" required aria-describedby="err-full_name"></label>
+        <small class="field-error" id="err-full_name" data-error-for="full_name"></small>
+        <label>Email <input name="email" type="email" autocomplete="email" placeholder="you@example.com" maxlength="254" required aria-describedby="err-email"></label>
+        <small class="field-error" id="err-email" data-error-for="email"></small>
+        <label for="signup-password">Password</label>
+        <div class="password-field"><input id="signup-password" name="password" type="password" autocomplete="new-password" placeholder="Create a password" maxlength="128" required aria-describedby="password-hint err-password">
+          <button class="icon-button" type="button" aria-label="Show password" aria-pressed="false" data-visibility="password">${icon('eye')}</button></div>
+        <small class="field-hint" id="password-hint">${passwordRule}</small>
+        <small class="field-error" id="err-password" data-error-for="password"></small>
+        <label for="signup-confirm">Confirm password</label>
+        <div class="password-field"><input id="signup-confirm" name="confirm_password" type="password" autocomplete="new-password" placeholder="Repeat your password" maxlength="128" required aria-describedby="err-confirm_password">
+          <button class="icon-button" type="button" aria-label="Show password" aria-pressed="false" data-visibility="confirm_password">${icon('eye')}</button></div>
+        <small class="field-error" id="err-confirm_password" data-error-for="confirm_password"></small>
+        <p class="form-feedback" role="alert"></p>
+        <button type="submit" class="button dark submit-login">Create account ${icon('arrow')}</button>
+        <p class="auth-switch">Already have an account? <a href="#login">Sign in</a></p>
+      </form>
+    </section></main>`);
+  window.scrollTo(0, 0);
+  const form = document.querySelector('#signup-form');
+  passwordToggle(form);
+  const feedback = form.querySelector('[role="alert"]');
+  const showErrors = (fields = {}) => {
+    form.querySelectorAll('[data-error-for]').forEach(el => {
+      const message = fields[el.dataset.errorFor] || '';
+      el.textContent = message;
+      form.elements[el.dataset.errorFor]?.setAttribute('aria-invalid', message ? 'true' : 'false');
+    });
+  };
+  function localCheck(values) {
+    const fields = {};
+    if (values.full_name.trim().length < 2) fields.full_name = 'Please enter your full name.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(values.email.trim())) fields.email = 'Please enter a valid email address.';
+    if (values.password.length < 8 || !/[A-Za-z]/.test(values.password) || !/\d/.test(values.password)) fields.password = passwordRule;
+    if (values.confirm_password !== values.password) fields.confirm_password = 'Passwords do not match.';
+    return fields;
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    const problems = localCheck(values);
+    showErrors(problems);
+    feedback.textContent = '';
+    if (Object.keys(problems).length) {
+      form.elements[Object.keys(problems)[0]].focus();
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    button.textContent = 'Creating account…';
+    try {
+      const result = await clinic.signup({
+        full_name: values.full_name.trim(), email: values.email.trim(),
+        password: values.password, confirm_password: values.confirm_password,
+      }, viewInteractions.signal);
+      if (!form.isConnected) return;
+      notify(`Welcome to ShifaCare, ${result.user.first_name}!`);
+      acceptLogin(result);
+    } catch (error) {
+      if (!form.isConnected) return;
+      showErrors(error.fields ?? {});
+      feedback.textContent = error.fields ? '' : error.message;
+      const first = error.fields && Object.keys(error.fields)[0];
+      if (first && form.elements[first]) form.elements[first].focus();
+    } finally {
+      if (form.isConnected) {
+        button.disabled = false;
+        button.innerHTML = `Create account ${icon('arrow')}`;
+      }
+    }
+  });
+  enhanceView();
+}
+
 function signOut(expired = false) {
+  if (!expired && hasSession()) clinic.logout().catch(() => {}); // revoke this token on the server
   setSession();
   user = null;
   reopenChat = false;
@@ -244,6 +341,7 @@ async function render() {
     return;
   }
   if (!user) {
+    if (route === 'signup') { signup(); return; }
     if (route !== 'login') history.replaceState(null, '', '#login');
     login();
     return;

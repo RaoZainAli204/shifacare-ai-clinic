@@ -1,0 +1,10 @@
+**/.env
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/node_modules
+.git
+e2e-shots
+.e2e-pgdata

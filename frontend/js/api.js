@@ -14,9 +14,10 @@ export function setSession(value = '') {
 }
 
 export class ApiError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, fields = null) {
     super(message);
     this.status = status;
+    this.fields = fields; // per-field messages from the API, e.g. { email: '...' }
   }
 }
 
@@ -46,7 +47,8 @@ async function request(path, { body, method = body === undefined ? 'GET' : 'POST
     : Array.isArray(detail) ? detail.map(item => item.msg).join(' ') : null;
   throw new ApiError(message || (response.status === 403
     ? 'Your account does not have access to this feature.'
-    : 'The clinic server could not complete this request. Try again.'), response.status);
+    : response.status === 429 ? 'Too many attempts. Please wait a minute and try again.'
+    : 'The clinic server could not complete this request. Try again.'), response.status, result?.fields ?? null);
 }
 
 function query(path, values) {
@@ -57,6 +59,8 @@ function query(path, values) {
 export const clinic = {
   config: () => request('/config', { auth: false }),
   login: (body, signal) => request('/auth/login', { body, signal, auth: false }),
+  signup: (body, signal) => request('/auth/signup', { body, signal, auth: false }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
   me: () => request('/auth/me'),
 };
 

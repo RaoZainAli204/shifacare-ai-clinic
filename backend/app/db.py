@@ -1,6 +1,7 @@
 """Postgres (Supabase) connection pool and schema bootstrap."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from contextlib import contextmanager
@@ -73,10 +74,22 @@ def init_db() -> None:
     from .seed import ensure_reference_data, seed_appointments_if_empty
 
     sql = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
+    # The schema's fingerprint is stored as a comment on the doctors table. When it matches, the
+    # DDL is skipped: ALTER TABLE needs exclusive locks, and running it on every start would make
+    # a new instance queue behind (and in front of) live traffic on the shared database.
+    tag = "shifacare-schema:" + hashlib.sha256(sql.encode("utf-8")).hexdigest()[:16]
     with get_conn() as conn:
+        current = conn.execute(
+            "SELECT obj_description(to_regclass('public.doctors'), 'pg_class') AS tag"
+        ).fetchone()["tag"]
         with conn.transaction():
+            # Never wait long for a lock: fail fast and let the next request retry instead.
+            conn.execute("SET LOCAL lock_timeout = '10s'")
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK_KEY,))
-            conn.execute(sql)
+            if current != tag:
+                conn.execute(sql)
+                conn.execute(f"COMMENT ON TABLE doctors IS '{tag}'")  # tag is hex only
+                log.info("Database schema applied (%s)", tag)
             ensure_reference_data(conn)
             seed_appointments_if_empty(conn)
     log.info("Database ready")

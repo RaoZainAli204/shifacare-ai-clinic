@@ -176,6 +176,14 @@
   .password-field input { padding-right: 47px; }
   .password-field button { position: absolute; right: 3px; top: 2px; }
   .submit-login { margin-top: 5px; }
+  .auth-form { display: grid; gap: 8px; }
+  .auth-form :is(input, .password-field) { border-color: var(--control-line); }
+  .auth-form input[aria-invalid="true"] { border-color: var(--danger); background: var(--danger-soft); }
+  .field-hint { color: var(--muted); font-size: .78rem; margin-top: -3px; }
+  .field-error { color: var(--danger); font-size: .8rem; margin-top: -3px; }
+  .field-error:empty { display: none; }
+  .auth-switch { margin-top: 4px; text-align: center; color: var(--muted); font-size: .88rem; }
+  .auth-switch a { color: var(--sage-ink); font-weight: 680; text-decoration: underline; text-underline-offset: 3px; }
   .demo { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 13px; font-size: .85rem; }
   .demo h3 { font-size: .97rem; margin-bottom: 10px; }
   .demo-shortcuts { display: grid; gap: 6px; margin-bottom: 12px; }

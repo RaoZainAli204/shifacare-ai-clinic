@@ -112,29 +112,24 @@ export function mountChat(container, { signal, onChanged, onPayload, onState, co
     progress.hidden = false;
     progress.textContent = 'Reading your request…';
     let failed;
+    // Events are played back in order, and each progress line stays on screen for a moment:
+    // database checks finish in milliseconds, so "Checking Dr. Nadia's availability…" would
+    // otherwise flash by before anyone can read it.
+    let playback = Promise.resolve();
+    const hold = text => new Promise(done => setTimeout(done, /check|finding|saving|looking/i.test(text) ? 900 : 300));
     try {
-      await chatbot.send(retry, event => {
-        if (event.type === 'status') {
-          progress.textContent = event.text;
-          assistantState(/check|availab|schedule/i.test(event.text) ? 'checking' : 'thinking');
-        }
-        if (event.type === 'message') {
-          const { message } = event;
-          const kind = message.payload?.kind;
-          messages.push(message);
-          if (kind === 'proposal') pendingId = message.payload.proposal.id;
-          assistantState(kind === 'emergency' ? 'emergency' : kind === 'error' ? 'error'
-            : kind === 'result' ? 'success' : kind === 'proposal' ? 'awaiting-confirmation' : 'idle');
-          if (kind === 'error') failed = new Error(message.content);
-          if (!failed && kind !== 'emergency') onPayload?.(message.payload);
-          paint();
-        }
-        if (event.type === 'appointments_changed') onChanged?.();
-        if (event.type === 'error') failed = new Error(event.text);
+      await chatbot.send(retry, incoming => {
+        playback = playback.then(() => {
+          if (signal.aborted) return null;
+          handle(incoming);
+          return incoming.type === 'status' ? hold(incoming.text) : null;
+        });
       }, signal);
+      await playback;
     } catch (error) {
       if (!signal.aborted) failed = error;
     } finally {
+      await playback.catch(() => {});
       sending = false;
       container.removeAttribute('data-chat-busy');
       if (!signal.aborted) {
@@ -143,6 +138,26 @@ export function mountChat(container, { signal, onChanged, onPayload, onState, co
         if (failed) displayError(failed, 'chat-retry');
         await load();
       }
+    }
+
+    function handle(event) {
+      if (event.type === 'status') {
+        progress.textContent = event.text;
+        assistantState(/check|availab|schedule/i.test(event.text) ? 'checking' : 'thinking');
+      }
+      if (event.type === 'message') {
+        const { message } = event;
+        const kind = message.payload?.kind;
+        messages.push(message);
+        if (kind === 'proposal') pendingId = message.payload.proposal.id;
+        assistantState(kind === 'emergency' ? 'emergency' : kind === 'error' ? 'error'
+          : kind === 'result' ? 'success' : kind === 'proposal' ? 'awaiting-confirmation' : 'idle');
+        if (kind === 'error') failed = new Error(message.content);
+        if (!failed && kind !== 'emergency') onPayload?.(message.payload);
+        paint();
+      }
+      if (event.type === 'appointments_changed') onChanged?.();
+      if (event.type === 'error') failed = new Error(event.text);
     }
   }
 
